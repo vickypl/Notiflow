@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Optional DND companion policy permission (Mode C validation) -->
-    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- Re-synchronize schedules and verify listener binding after device restart -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- Stage 0 Self-Test Synthetic Emitter permissions ONLY (no INTERNET permission: 100% offline) -->
+    <!-- Optional: used only when the user taps "Send Test Notification" inside Notiflow -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <!-- 100% Offline & Private: No INTERNET permission is declared -->
 
     <!-- Discover user-launchable installed apps without Play-restricted QUERY_ALL_PACKAGES -->
     <queries>
@@ -18,8 +18,10 @@
     </queries>
 
     <application
-        android:allowBackup="false"
-        android:icon="@drawable/ic_launcher_foreground"
+        android:name=".NotiflowApplication"
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.Notiflow">
@@ -27,20 +29,16 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Notiflow">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Also serves as AutomaticZenRule configuration activity for API 29+ DND rules -->
-            <intent-filter>
-                <action android:name="android.app.action.AUTOMATIC_ZEN_RULE" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
         </activity>
 
         <service
-            android:name=".poc.service.NotiflowListenerService"
+            android:name=".service.NotiflowListenerService"
             android:exported="true"
             android:label="@string/listener_service_name"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
@@ -49,14 +47,18 @@
             </intent-filter>
         </service>
 
-        <service
-            android:name=".poc.synthetic.SyntheticForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Stage 0 synthetic foreground-service notification suppression validation" />
-        </service>
+        <receiver
+            android:name=".service.BootAndUpdateReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
     </application>
 

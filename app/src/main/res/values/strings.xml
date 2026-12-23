@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Notiflow PoC</string>
-    <string name="listener_service_name">Notiflow Interception PoC Listener</string>
+    <string name="app_name">Notiflow</string>
+    <string name="listener_service_name">Notiflow Notification Scheduler</string>
 </resources>

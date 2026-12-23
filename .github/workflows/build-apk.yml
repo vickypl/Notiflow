@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Unit Tests & Debug APK
+    name: Unit Tests & Signed Production APK
     runs-on: ubuntu-latest
 
     steps:
@@ -42,18 +42,18 @@ jobs:
       - name: Run JVM unit tests
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Assemble Stage 0 Debug APK
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+      - name: Assemble Signed Production Release APK
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Prepare named APK output
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Notiflow-Stage0-PoC-debug.apk
-          ls -lh app/build/outputs/apk/debug/Notiflow-Stage0-PoC-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/Notiflow-v1.0.0.apk
+          ls -lh app/build/outputs/apk/release/Notiflow-v1.0.0.apk
 
       - name: Upload downloadable APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Notiflow-Stage0-PoC-APK
-          path: app/build/outputs/apk/debug/Notiflow-Stage0-PoC-debug.apk
+          name: Notiflow-v1.0.0-APK
+          path: app/build/outputs/apk/release/Notiflow-v1.0.0.apk
           if-no-files-found: error
           retention-days: 30
