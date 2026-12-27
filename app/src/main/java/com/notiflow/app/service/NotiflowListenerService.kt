@@ -1,10 +1,16 @@
 package com.notiflow.app.service
 
 import android.app.Notification
+import android.app.Person
+import android.os.Build
+import android.os.Bundle
+import android.os.Parcelable
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import androidx.core.os.BundleCompat
 import com.notiflow.app.data.NotiflowRepository
 import com.notiflow.app.engine.RuleEvaluationEngine
+import com.notiflow.app.engine.VipBypassMatcher
 import com.notiflow.app.model.SuppressionBehavior
 import java.time.ZonedDateTime
 
@@ -47,6 +53,22 @@ class NotiflowListenerService : NotificationListenerService() {
         // 1. Built-in self-test verification channel handling
         if (sbn.packageName == applicationContext.packageName) {
             if (notification.channelId == SelfTestNotifier.CHANNEL_TEST_ID) {
+                val isVipTest = runCatching {
+                    notification.extras?.getBoolean(SelfTestNotifier.EXTRA_IS_VIP_BYPASS_TEST, false)
+                }.getOrNull() == true
+                if (isVipTest) {
+                    val transientTexts = extractTransientNotificationTexts(notification)
+                    if (
+                        VipBypassMatcher.matchesAnyKeyword(
+                            SelfTestNotifier.VIP_TEST_KEYWORDS,
+                            transientTexts
+                        )
+                    ) {
+                        // VIP keyword matched purely in memory — allow through untouched & unlogged
+                        return
+                    }
+                }
+
                 runCatching { cancelNotification(sbn.key) }
                 NotiflowRepository.recordSuppressionAsync(
                     packageName = sbn.packageName,
@@ -77,13 +99,27 @@ class NotiflowListenerService : NotificationListenerService() {
             return
         }
 
-        // 4. Fast in-memory rule check (< 1 ms)
+        // 4. Fast in-memory rule check (< 1 ms) with transient VIP keyword/sender bypass
         val rules = NotiflowRepository.rulesFlow.value
         if (rules.isEmpty()) return
 
         val now = ZonedDateTime.now()
-        val match = RuleEvaluationEngine.findWinningMatchForPackage(
+        val transientTexts = if (
+            RuleEvaluationEngine.hasActiveRuleWithBypassKeywords(
+                packageName = sbn.packageName,
+                rules = rules,
+                globalPaused = false,
+                now = now
+            )
+        ) {
+            extractTransientNotificationTexts(notification)
+        } else {
+            emptyList()
+        }
+
+        val match = RuleEvaluationEngine.findWinningMatchForNotification(
             packageName = sbn.packageName,
+            notificationTexts = transientTexts,
             rules = rules,
             globalPaused = false,
             now = now
@@ -144,6 +180,76 @@ class NotiflowListenerService : NotificationListenerService() {
                 ruleTitle = match.rule.title,
                 actionLabel = actionLabel
             )
+        }
+    }
+
+    /**
+     * Extracts notification sender/title/body fields transiently in memory for VIP keyword
+     * matching. Extracted strings are never persisted, logged, or retained beyond this call.
+     */
+    private fun extractTransientNotificationTexts(notification: Notification): List<CharSequence> {
+        val collected = ArrayList<CharSequence>(10)
+        notification.tickerText?.takeIf { it.isNotBlank() }?.let { collected.add(it) }
+
+        val extras: Bundle = notification.extras ?: return collected
+
+        val directKeys = arrayOf(
+            Notification.EXTRA_TITLE,
+            Notification.EXTRA_TITLE_BIG,
+            Notification.EXTRA_CONVERSATION_TITLE,
+            Notification.EXTRA_SUB_TEXT,
+            Notification.EXTRA_SUMMARY_TEXT,
+            Notification.EXTRA_TEXT,
+            Notification.EXTRA_BIG_TEXT
+        )
+        for (key in directKeys) {
+            runCatching { extras.getCharSequence(key) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { collected.add(it) }
+        }
+
+        // InboxStyle lines (used by Gmail & bundled multi-message summaries)
+        runCatching { extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES) }
+            .getOrNull()
+            ?.forEach { line ->
+                if (!line.isNullOrBlank()) {
+                    collected.add(line)
+                }
+            }
+
+        // MessagingStyle messages (used by WhatsApp, Slack, Telegram, Google Messages, Teams)
+        collectMessagingBundleArray(extras, Notification.EXTRA_MESSAGES, collected)
+        collectMessagingBundleArray(extras, Notification.EXTRA_HISTORIC_MESSAGES, collected)
+
+        return collected
+    }
+
+    private fun collectMessagingBundleArray(
+        extras: Bundle,
+        key: String,
+        sink: MutableList<CharSequence>
+    ) {
+        val rawArray = runCatching {
+            BundleCompat.getParcelableArray(extras, key, Parcelable::class.java)
+        }.getOrNull() ?: return
+
+        for (entry in rawArray) {
+            val msgBundle = entry as? Bundle ?: continue
+            runCatching { msgBundle.getCharSequence("sender") }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { sink.add(it) }
+            runCatching { msgBundle.getCharSequence("text") }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { sink.add(it) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val person = runCatching {
+                    BundleCompat.getParcelable(msgBundle, "sender_person", Person::class.java)
+                }.getOrNull()
+                person?.name?.takeIf { it.isNotBlank() }?.let { sink.add(it) }
+            }
         }
     }
 

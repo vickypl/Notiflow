@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +24,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -71,10 +75,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notiflow.app.data.NotiflowRepository
 import com.notiflow.app.engine.RuleEvaluationEngine
+import com.notiflow.app.engine.VipBypassMatcher
 import com.notiflow.app.model.DayMask
 import com.notiflow.app.model.InstalledApp
 import com.notiflow.app.model.RuleType
@@ -82,6 +88,7 @@ import com.notiflow.app.model.ScheduleRule
 import com.notiflow.app.model.SuppressionBehavior
 import com.notiflow.app.ui.components.AppAvatar
 import com.notiflow.app.ui.components.computeNextMorningEightAmMillis
+import com.notiflow.app.ui.icons.NotiflowIcons
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -91,7 +98,7 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ScheduleEditorScreen(
     initialRule: ScheduleRule?,
@@ -146,6 +153,26 @@ fun ScheduleEditorScreen(
     }
     val behavior = runCatching { SuppressionBehavior.valueOf(behaviorName) }
         .getOrDefault(SuppressionBehavior.DISMISS)
+
+    var bypassKeywordsSerialized by rememberSaveable {
+        mutableStateOf(
+            VipBypassMatcher.serializeForStorage(initialRule?.bypassKeywords.orEmpty())
+        )
+    }
+    val bypassKeywords = remember(bypassKeywordsSerialized) {
+        VipBypassMatcher.deserializeFromStorage(bypassKeywordsSerialized)
+    }
+    var keywordInputDraft by rememberSaveable { mutableStateOf("") }
+
+    val commitDraftKeywords: () -> Unit = {
+        val parsed = VipBypassMatcher.parseInputKeywords(keywordInputDraft)
+        if (parsed.isNotEmpty()) {
+            bypassKeywordsSerialized = VipBypassMatcher.serializeForStorage(
+                bypassKeywords + parsed
+            )
+        }
+        keywordInputDraft = ""
+    }
 
     var showAppSelectorSheet by remember { mutableStateOf(false) }
     var editingTimeTarget by remember { mutableStateOf<TimeEditTarget?>(null) }
@@ -221,6 +248,9 @@ fun ScheduleEditorScreen(
                                     }
                                 )
                             }
+                            val finalBypassKeywords = VipBypassMatcher.sanitizeKeywords(
+                                bypassKeywords + VipBypassMatcher.parseInputKeywords(keywordInputDraft)
+                            )
                             val savedRule = ScheduleRule(
                                 id = initialRule?.id ?: 0L,
                                 title = resolvedTitle,
@@ -243,7 +273,8 @@ fun ScheduleEditorScreen(
                                 isEnabled = true,
                                 createdAtMillis = initialRule?.createdAtMillis
                                     ?: System.currentTimeMillis(),
-                                suppressedCount = initialRule?.suppressedCount ?: 0
+                                suppressedCount = initialRule?.suppressedCount ?: 0,
+                                bypassKeywords = finalBypassKeywords
                             )
                             onSave(savedRule)
                         },
@@ -538,8 +569,162 @@ fun ScheduleEditorScreen(
                 }
             }
 
-            // SECTION 3: SUPPRESSION BEHAVIOR & OPTIONAL NAME
-            SectionCard(title = "3. Behavior & Label") {
+            // SECTION 3: VIP KEYWORD & SENDER BYPASS (SMART EXCEPTIONS)
+            SectionCard(title = "3. VIP Exceptions (Optional)") {
+                Text(
+                    text = "Allow important notifications containing specific keywords or contact names (like OTPs or family) to break through while muted. Checked purely in memory—message text is never saved.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = keywordInputDraft,
+                        onValueChange = { keywordInputDraft = it },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("Add keyword or sender (e.g., OTP, Mom)") },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { commitDraftKeywords() }),
+                        trailingIcon = {
+                            if (keywordInputDraft.isNotEmpty()) {
+                                IconButton(onClick = { keywordInputDraft = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear input"
+                                    )
+                                }
+                            }
+                        }
+                    )
+                    Button(
+                        enabled = keywordInputDraft.isNotBlank(),
+                        onClick = commitDraftKeywords
+                    ) {
+                        Text("Add")
+                    }
+                }
+
+                Text(
+                    text = "Quick Suggestions",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    VipBypassMatcher.SUGGESTED_KEYWORDS.forEach { suggestion ->
+                        val existingMatch = bypassKeywords.firstOrNull {
+                            it.equals(suggestion, ignoreCase = true)
+                        }
+                        val isAdded = existingMatch != null
+                        FilterChip(
+                            selected = isAdded,
+                            onClick = {
+                                val updated = if (existingMatch != null) {
+                                    bypassKeywords.filterNot {
+                                        it.equals(suggestion, ignoreCase = true)
+                                    }
+                                } else {
+                                    bypassKeywords + suggestion
+                                }
+                                bypassKeywordsSerialized =
+                                    VipBypassMatcher.serializeForStorage(updated)
+                            },
+                            label = {
+                                Text(if (isAdded) "✓ $suggestion" else "+ $suggestion")
+                            }
+                        )
+                    }
+                }
+
+                if (bypassKeywords.isNotEmpty()) {
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Active VIP Exceptions (${bypassKeywords.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (bypassKeywords.size > 1) {
+                            TextButton(
+                                onClick = { bypassKeywordsSerialized = "" }
+                            ) {
+                                Text("Clear all")
+                            }
+                        }
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        bypassKeywords.forEach { kw ->
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(
+                                        start = 12.dp,
+                                        end = 6.dp,
+                                        top = 6.dp,
+                                        bottom = 6.dp
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = NotiflowIcons.ShieldCheck,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = kw,
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                val remaining = bypassKeywords.filterNot {
+                                                    it.equals(kw, ignoreCase = true)
+                                                }
+                                                bypassKeywordsSerialized =
+                                                    VipBypassMatcher.serializeForStorage(remaining)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Remove $kw",
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // SECTION 4: SUPPRESSION BEHAVIOR & OPTIONAL NAME
+            SectionCard(title = "4. Behavior & Label") {
                 SuppressionBehavior.entries.forEach { option ->
                     Row(
                         modifier = Modifier

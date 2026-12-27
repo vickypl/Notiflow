@@ -1,10 +1,12 @@
 package com.notiflow.app.engine
 
+import com.notiflow.app.data.local.ScheduleRuleEntity
 import com.notiflow.app.model.DayMask
 import com.notiflow.app.model.RuleType
 import com.notiflow.app.model.ScheduleRule
 import com.notiflow.app.model.SuppressionBehavior
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -166,5 +168,90 @@ class RuleEvaluationEngineTest {
             now = now
         )
         assertNull(pausedResult)
+    }
+
+    @Test
+    fun `VIP keyword and sender bypass allows matching alerts while still muting regular noise`() {
+        val now = zdt(2026, 12, 23, 23, 0) // 11:00 PM during Night Mode
+        val whatsappNightRule = ScheduleRule(
+            id = 21L,
+            title = "WhatsApp Night Mode",
+            targetPackages = setOf("com.whatsapp"),
+            ruleType = RuleType.RECURRING_TIME,
+            startMinuteOfDay = 22 * 60,
+            endMinuteOfDay = 7 * 60,
+            daysOfWeekMask = DayMask.EVERY_DAY,
+            bypassKeywords = listOf("OTP", "Mom", "Urgent")
+        )
+
+        assertTrue(
+            RuleEvaluationEngine.hasActiveRuleWithBypassKeywords(
+                packageName = "com.whatsapp",
+                rules = listOf(whatsappNightRule),
+                globalPaused = false,
+                now = now
+            )
+        )
+
+        // Regular group chat chatter -> SUPPRESSED (winning rule returned)
+        val suppressedMatch = RuleEvaluationEngine.findWinningMatchForNotification(
+            packageName = "com.whatsapp",
+            notificationTexts = listOf("College Memes", "Check out this funny video 😂"),
+            rules = listOf(whatsappNightRule),
+            globalPaused = false,
+            now = now
+        )
+        assertNotNull(suppressedMatch)
+        assertEquals(21L, suppressedMatch?.rule?.id)
+
+        // Message from VIP contact "Mom" -> BYPASSED (null match = allowed through untouched)
+        val momBypassed = RuleEvaluationEngine.findWinningMatchForNotification(
+            packageName = "com.whatsapp",
+            notificationTexts = listOf("Mom", "Call me when you see this"),
+            rules = listOf(whatsappNightRule),
+            globalPaused = false,
+            now = now
+        )
+        assertNull(momBypassed)
+
+        // Bank OTP notification -> BYPASSED
+        val otpBypassed = RuleEvaluationEngine.findWinningMatchForNotification(
+            packageName = "com.whatsapp",
+            notificationTexts = listOf("HDFC Bank", "Your login OTP is 639104"),
+            rules = listOf(whatsappNightRule),
+            globalPaused = false,
+            now = now
+        )
+        assertNull(otpBypassed)
+    }
+
+    @Test
+    fun `ScheduleRuleEntity round-trips bypassKeywords and safely defaults legacy rows`() {
+        val domainRule = ScheduleRule(
+            id = 42L,
+            title = "Slack Focus",
+            targetPackages = setOf("com.Slack"),
+            ruleType = RuleType.RECURRING_TIME,
+            startMinuteOfDay = 9 * 60,
+            endMinuteOfDay = 17 * 60,
+            daysOfWeekMask = DayMask.WEEKDAYS,
+            bypassKeywords = listOf("OTP", "Verification code", "Boss")
+        )
+
+        val entity = ScheduleRuleEntity.fromDomain(domainRule)
+        val restored = entity.toDomain()
+        assertEquals(listOf("OTP", "Verification code", "Boss"), restored.bypassKeywords)
+
+        // Simulate legacy v1.0.x row migrated with empty default column
+        val legacyRestored = entity.copy(bypassKeywordsRaw = "").toDomain()
+        assertTrue(legacyRestored.bypassKeywords.isEmpty())
+        assertFalse(
+            RuleEvaluationEngine.hasActiveRuleWithBypassKeywords(
+                packageName = "com.Slack",
+                rules = listOf(legacyRestored),
+                globalPaused = false,
+                now = zdt(2026, 12, 23, 11, 0)
+            )
+        )
     }
 }
