@@ -7,6 +7,9 @@ import androidx.room.PrimaryKey
 import com.notiflow.app.engine.VipBypassMatcher
 import com.notiflow.app.model.RuleType
 import com.notiflow.app.model.ScheduleRule
+import com.notiflow.app.model.SoundMode
+import com.notiflow.app.model.SoundScheduleRule
+import com.notiflow.app.model.SoundScheduleType
 import com.notiflow.app.model.SuppressionBehavior
 import com.notiflow.app.model.SuppressionLogItem
 
@@ -107,4 +110,58 @@ data class SuppressionLogEntity(
         actionLabel = actionLabel,
         timestampMillis = timestampMillis
     )
+}
+
+@Entity(tableName = "sound_schedule_rules")
+data class SoundScheduleRuleEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val title: String,
+    val scheduleTypeName: String,
+    val targetModeName: String,
+    val startMinuteOfDay: Int,
+    val endMinuteOfDay: Int,
+    val daysOfWeekMask: Int,
+    val startEpochMillis: Long,
+    val endEpochMillis: Long,
+    val isEnabled: Boolean,
+    val createdAtMillis: Long
+) {
+    fun toDomain(): SoundScheduleRule {
+        val parsedType = runCatching { SoundScheduleType.valueOf(scheduleTypeName) }
+            .getOrDefault(SoundScheduleType.DAILY_RECURRING)
+        val parsedMode = runCatching { SoundMode.valueOf(targetModeName) }
+            .getOrDefault(SoundMode.SILENT)
+
+        return SoundScheduleRule(
+            id = id,
+            title = title,
+            scheduleType = parsedType,
+            targetMode = parsedMode,
+            startMinuteOfDay = startMinuteOfDay.coerceIn(0, 1439),
+            endMinuteOfDay = endMinuteOfDay.coerceIn(0, 1439),
+            daysOfWeekMask = daysOfWeekMask,
+            startEpochMillis = startEpochMillis,
+            endEpochMillis = endEpochMillis,
+            isEnabled = isEnabled,
+            createdAtMillis = createdAtMillis
+        )
+    }
+
+    companion object {
+        fun fromDomain(rule: SoundScheduleRule): SoundScheduleRuleEntity =
+            SoundScheduleRuleEntity(
+                id = rule.id,
+                title = rule.title.trim().ifEmpty { "${rule.targetMode.title} Schedule" },
+                scheduleTypeName = rule.scheduleType.name,
+                targetModeName = rule.targetMode.name,
+                startMinuteOfDay = rule.startMinuteOfDay.coerceIn(0, 1439),
+                endMinuteOfDay = rule.endMinuteOfDay.coerceIn(0, 1439),
+                daysOfWeekMask = rule.daysOfWeekMask,
+                startEpochMillis = rule.startEpochMillis,
+                endEpochMillis = rule.endEpochMillis,
+                isEnabled = rule.isEnabled,
+                createdAtMillis = rule.createdAtMillis
+            )
+    }
 }

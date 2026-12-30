@@ -75,10 +75,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notiflow.app.data.NotiflowRepository
 import com.notiflow.app.engine.RuleEvaluationEngine
+import com.notiflow.app.engine.SoundRuleEvaluationEngine
 import com.notiflow.app.model.ActiveRuleMatch
+import com.notiflow.app.model.ActiveSoundRuleMatch
 import com.notiflow.app.model.InstalledApp
 import com.notiflow.app.model.RuleType
 import com.notiflow.app.model.ScheduleRule
+import com.notiflow.app.model.SoundMode
+import com.notiflow.app.model.SoundScheduleRule
+import com.notiflow.app.model.SoundScheduleType
 import com.notiflow.app.model.SuppressionLogItem
 import com.notiflow.app.service.SelfTestNotifier
 import com.notiflow.app.ui.NotiflowUiState
@@ -96,6 +101,7 @@ import java.util.Locale
 
 private enum class MainTab(val label: String) {
     SCHEDULES("Schedules"),
+    SOUND("Sound"),
     APPS("Apps"),
     ACTIVITY("Activity")
 }
@@ -112,6 +118,11 @@ private data class EditorLaunchRequest(
     val initialRuleType: RuleType = RuleType.RECURRING_TIME
 )
 
+private data class SoundEditorLaunchRequest(
+    val existingRule: SoundScheduleRule? = null,
+    val initialType: SoundScheduleType = SoundScheduleType.DAILY_RECURRING
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotiflowMainScreen(viewModel: NotiflowViewModel) {
@@ -124,6 +135,7 @@ fun NotiflowMainScreen(viewModel: NotiflowViewModel) {
     val activeTab = runCatching { MainTab.valueOf(activeTabName) }.getOrDefault(MainTab.SCHEDULES)
 
     var editorRequest by remember { mutableStateOf<EditorLaunchRequest?>(null) }
+    var soundEditorRequest by remember { mutableStateOf<SoundEditorLaunchRequest?>(null) }
     var quickMuteTargetApp by remember { mutableStateOf<InstalledApp?>(null) }
 
     // Full-screen onboarding gate on very first launch before permission is granted
@@ -163,6 +175,33 @@ fun NotiflowMainScreen(viewModel: NotiflowViewModel) {
         return
     }
 
+    // Full-screen Sound Mode Profile Creator / Editor modal
+    val currentSoundEditor = soundEditorRequest
+    if (currentSoundEditor != null) {
+        SoundScheduleEditorScreen(
+            initialRule = currentSoundEditor.existingRule,
+            initialScheduleType = currentSoundEditor.initialType,
+            defaultOutsideMode = uiState.defaultOutsideSoundMode,
+            onCancel = { soundEditorRequest = null },
+            onSave = { soundRule ->
+                viewModel.saveSoundRule(soundRule) {
+                    soundEditorRequest = null
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Saved \"${soundRule.title}\"")
+                    }
+                }
+            },
+            onDelete = { ruleId ->
+                viewModel.deleteSoundRule(ruleId)
+                soundEditorRequest = null
+                scope.launch {
+                    snackbarHostState.showSnackbar("Sound profile deleted")
+                }
+            }
+        )
+        return
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
@@ -191,12 +230,21 @@ fun NotiflowMainScreen(viewModel: NotiflowViewModel) {
                                 text = "Notiflow",
                                 style = MaterialTheme.typography.titleLarge
                             )
+                            val topActiveSound = uiState.activeSoundMatch
                             Text(
                                 text = when {
-                                    !uiState.listenerAccessGranted -> "Notification access needed"
-                                    uiState.globalPaused -> "All schedules paused"
+                                    activeTab == MainTab.SOUND && topActiveSound != null ->
+                                        "Sound profile active • ${topActiveSound.rule.targetMode.title}"
+                                    !uiState.listenerAccessGranted && activeTab != MainTab.SOUND ->
+                                        "Notification access needed"
+                                    uiState.globalPaused && activeTab == MainTab.SCHEDULES ->
+                                        "All app schedules paused"
+                                    uiState.currentlyMutedApps.isNotEmpty() && topActiveSound != null ->
+                                        "${uiState.currentlyMutedApps.size} app(s) muted • ${topActiveSound.rule.targetMode.title}"
                                     uiState.currentlyMutedApps.isNotEmpty() ->
                                         "${uiState.currentlyMutedApps.size} app(s) muted right now"
+                                    topActiveSound != null ->
+                                        "${topActiveSound.rule.targetMode.title} profile active"
                                     else -> "Active & protecting your focus"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -208,14 +256,26 @@ fun NotiflowMainScreen(viewModel: NotiflowViewModel) {
             )
         },
         floatingActionButton = {
-            if (activeTab == MainTab.SCHEDULES) {
-                ExtendedFloatingActionButton(
-                    onClick = { editorRequest = EditorLaunchRequest() },
-                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("New Schedule") },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                )
+            when (activeTab) {
+                MainTab.SCHEDULES -> {
+                    ExtendedFloatingActionButton(
+                        onClick = { editorRequest = EditorLaunchRequest() },
+                        icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                        text = { Text("New Schedule") },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+                MainTab.SOUND -> {
+                    ExtendedFloatingActionButton(
+                        onClick = { soundEditorRequest = SoundEditorLaunchRequest() },
+                        icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                        text = { Text("New Sound Profile") },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+                else -> Unit
             }
         },
         bottomBar = {
@@ -225,6 +285,12 @@ fun NotiflowMainScreen(viewModel: NotiflowViewModel) {
                     onClick = { activeTabName = MainTab.SCHEDULES.name },
                     icon = { Icon(NotiflowIcons.ScheduleClock, contentDescription = null) },
                     label = { Text(MainTab.SCHEDULES.label) }
+                )
+                NavigationBarItem(
+                    selected = activeTab == MainTab.SOUND,
+                    onClick = { activeTabName = MainTab.SOUND.name },
+                    icon = { Icon(NotiflowIcons.VolumeSound, contentDescription = null) },
+                    label = { Text(MainTab.SOUND.label) }
                 )
                 NavigationBarItem(
                     selected = activeTab == MainTab.APPS,
@@ -258,6 +324,36 @@ fun NotiflowMainScreen(viewModel: NotiflowViewModel) {
                 },
                 onOpenNewSchedule = { editorRequest = EditorLaunchRequest() },
                 onJumpToAppsTab = { activeTabName = MainTab.APPS.name }
+            )
+
+            MainTab.SOUND -> SoundProfilesDashboardTab(
+                uiState = uiState,
+                contentPadding = innerPadding,
+                onToggleSoundPaused = { paused -> viewModel.setSoundSchedulesPaused(paused) },
+                onSelectDefaultOutsideMode = { mode ->
+                    viewModel.setDefaultOutsideSoundMode(mode)
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            "Default outside mode set to ${mode.title}"
+                        )
+                    }
+                },
+                onToggleSoundRule = { ruleId, enabled ->
+                    viewModel.setSoundRuleEnabled(ruleId, enabled)
+                },
+                onEditSoundRule = { rule ->
+                    soundEditorRequest = SoundEditorLaunchRequest(existingRule = rule)
+                },
+                onOpenNewSoundProfile = {
+                    soundEditorRequest = SoundEditorLaunchRequest(
+                        initialType = SoundScheduleType.DAILY_RECURRING
+                    )
+                },
+                onOpenNewFixedWindow = {
+                    soundEditorRequest = SoundEditorLaunchRequest(
+                        initialType = SoundScheduleType.FIXED_TIME_WINDOW
+                    )
+                }
             )
 
             MainTab.APPS -> AppsDirectoryTab(
@@ -1397,5 +1493,503 @@ private fun openAppInfoSettings(context: Context) {
             Uri.fromParts("package", context.packageName, null)
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
+    }
+}
+
+private fun openDndPolicyAccessSettings(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }.onFailure {
+        Toast.makeText(
+            context,
+            "Open Settings -> Apps -> Special app access -> Do Not Disturb access",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+}
+
+private fun openExactAlarmSettings(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                Uri.fromParts("package", context.packageName, null)
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }.onFailure {
+            openAppInfoSettings(context)
+        }
+    }
+}
+
+@Composable
+private fun SoundProfilesDashboardTab(
+    uiState: NotiflowUiState,
+    contentPadding: PaddingValues,
+    onToggleSoundPaused: (Boolean) -> Unit,
+    onSelectDefaultOutsideMode: (SoundMode) -> Unit,
+    onToggleSoundRule: (Long, Boolean) -> Unit,
+    onEditSoundRule: (SoundScheduleRule) -> Unit,
+    onOpenNewSoundProfile: () -> Unit,
+    onOpenNewFixedWindow: () -> Unit
+) {
+    val context = LocalContext.current
+    val enabledCount = uiState.soundRules.count { it.isEnabled }
+    val activeSound = uiState.activeSoundMatch
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(contentPadding),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 1. Do Not Disturb / Notification Policy Access setup card if missing
+        if (!uiState.dndPolicyAccessGranted) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Grant Do Not Disturb Access for Silent Mode",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Text(
+                            text = "Android requires Do Not Disturb permission so Notiflow can switch your phone into Silent mode and restore Sound/Vibrate automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Button(onClick = { openDndPolicyAccessSettings(context) }) {
+                            Text("Grant DND Access")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Exact Alarm permission banner on Android 12+ if not yet allowed
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !uiState.exactAlarmAllowed) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Enable Exact Alarm Timing (Recommended)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "Allow 'Alarms & reminders' so sound schedules switch on the exact minute even while your phone is asleep.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        OutlinedButton(onClick = { openExactAlarmSettings(context) }) {
+                            Text("Allow Exact Alarms")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Hero Sound Mode Status & Master Switch Card
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (uiState.soundSchedulesPaused) {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    }
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (uiState.soundSchedulesPaused) {
+                                    "Sound Schedules Paused"
+                                } else {
+                                    "Sound Automation Active"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (uiState.soundSchedulesPaused) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                }
+                            )
+                            val nextSwitchMillis = uiState.nextSoundTransitionMillis
+                            val statusSubtitle = when {
+                                uiState.soundSchedulesPaused ->
+                                    "Automatic ringer mode switching is paused"
+                                activeSound != null -> {
+                                    val resumeBadge = RuleEvaluationEngine.formatResumeBadge(
+                                        activeSound.endsAtMillis,
+                                        uiState.now
+                                    ).removePrefix("Resumes ")
+                                    "${activeSound.rule.title} • Reverts to ${uiState.defaultOutsideSoundMode.title} $resumeBadge"
+                                }
+                                nextSwitchMillis != null ->
+                                    SoundRuleEvaluationEngine.formatNextTransitionLabel(
+                                        nextSwitchMillis,
+                                        uiState.now
+                                    )
+                                else -> "Automatically switches Silent, Vibrate & Sound on schedule"
+                            }
+                            Text(
+                                text = statusSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (uiState.soundSchedulesPaused) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                }
+                            )
+                        }
+                        Switch(
+                            checked = !uiState.soundSchedulesPaused,
+                            onCheckedChange = { active -> onToggleSoundPaused(!active) }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MetricTile(
+                            value = uiState.currentDeviceSoundMode.title,
+                            label = "Phone Now",
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricTile(
+                            value = activeSound?.rule?.targetMode?.title
+                                ?: uiState.defaultOutsideSoundMode.title,
+                            label = if (activeSound != null) "Active Window" else "Default Mode",
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricTile(
+                            value = enabledCount.toString(),
+                            label = "Enabled",
+                            modifier = Modifier.weight(0.85f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Default Mode Outside Schedules Selector Card
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Default Mode Outside Schedules",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = "When an active sound window finishes, Notiflow automatically reverts your phone to this mode.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SoundMode.DEFAULT_OUTSIDE_MODES.forEach { modeOption ->
+                            val selected = uiState.defaultOutsideSoundMode == modeOption
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                contentColor = if (selected) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onSelectDefaultOutsideMode(modeOption) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(
+                                        horizontal = 14.dp,
+                                        vertical = 12.dp
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = iconForSoundMode(modeOption),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = modeOption.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Medium
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Saved Sound Schedules Header & List
+        item {
+            Text(
+                text = "Your Sound Profiles (${uiState.soundRules.size})",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+
+        if (uiState.soundRules.isEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = NotiflowIcons.VolumeSilent,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Text(
+                            text = "No sound profiles yet",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Automatically put your phone on Silent at bedtime (10 PM–7 AM), Vibrate during office hours, or schedule a one-time exam/meeting window.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(onClick = onOpenNewFixedWindow) {
+                                Text("Fixed Window")
+                            }
+                            Button(onClick = onOpenNewSoundProfile) {
+                                Text("Daily Schedule")
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            val nowMillis = uiState.now.toInstant().toEpochMilli()
+            items(items = uiState.soundRules, key = { "sound_${it.id}" }) { rule ->
+                val ruleActiveMatch = if (!uiState.soundSchedulesPaused) {
+                    SoundRuleEvaluationEngine.evaluateRuleAt(rule, uiState.now)
+                } else {
+                    null
+                }
+                SoundScheduleRuleCard(
+                    rule = rule,
+                    activeMatch = ruleActiveMatch,
+                    defaultOutsideMode = uiState.defaultOutsideSoundMode,
+                    nowMillis = nowMillis,
+                    onToggleEnabled = { enabled -> onToggleSoundRule(rule.id, enabled) },
+                    onClickEdit = { onEditSoundRule(rule) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SoundScheduleRuleCard(
+    rule: SoundScheduleRule,
+    activeMatch: ActiveSoundRuleMatch?,
+    defaultOutsideMode: SoundMode,
+    nowMillis: Long,
+    onToggleEnabled: (Boolean) -> Unit,
+    onClickEdit: () -> Unit
+) {
+    val isExpiredFixed = rule.isExpiredFixedWindow(nowMillis)
+    val isUpcomingFixed = rule.isUpcomingFixedWindow(nowMillis)
+    val (statusLabel, pillBg, pillFg) = when {
+        activeMatch != null -> Triple(
+            "${rule.targetMode.title.uppercase(Locale.US)} NOW",
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer
+        )
+        isExpiredFixed -> Triple(
+            "COMPLETED",
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        !rule.isEnabled -> Triple(
+            "PAUSED",
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        isUpcomingFixed -> Triple(
+            "UPCOMING",
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer
+        )
+        else -> Triple(
+            "SCHEDULED",
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer
+        )
+    }
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClickEdit)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = iconForSoundMode(rule.targetMode),
+                            contentDescription = rule.targetMode.title,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    StatusPill(
+                        text = statusLabel,
+                        containerColor = pillBg,
+                        contentColor = pillFg
+                    )
+                }
+                Switch(
+                    checked = rule.isEnabled && !isExpiredFixed,
+                    onCheckedChange = { checked ->
+                        if (isExpiredFixed && checked) {
+                            onClickEdit()
+                        } else {
+                            onToggleEnabled(checked)
+                        }
+                    }
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = rule.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = SoundRuleEvaluationEngine.formatScheduleSummary(rule),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Switches to ${rule.targetMode.title} • Reverts to ${defaultOutsideMode.title}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "Edit",
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Edit",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
     }
 }

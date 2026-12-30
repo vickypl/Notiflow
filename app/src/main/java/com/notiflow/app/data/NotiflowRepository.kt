@@ -8,14 +8,19 @@ import android.service.notification.NotificationListenerService
 import androidx.core.app.NotificationManagerCompat
 import com.notiflow.app.data.local.NotiflowDatabase
 import com.notiflow.app.data.local.ScheduleRuleEntity
+import com.notiflow.app.data.local.SoundScheduleRuleEntity
 import com.notiflow.app.data.local.SuppressionLogEntity
 import com.notiflow.app.engine.RuleEvaluationEngine
+import com.notiflow.app.engine.SoundRuleEvaluationEngine
 import com.notiflow.app.model.InstalledApp
 import com.notiflow.app.model.RuleType
 import com.notiflow.app.model.ScheduleRule
+import com.notiflow.app.model.SoundMode
+import com.notiflow.app.model.SoundScheduleRule
 import com.notiflow.app.model.SuppressionBehavior
 import com.notiflow.app.model.SuppressionLogItem
 import com.notiflow.app.service.NotiflowListenerService
+import com.notiflow.app.service.SoundModeController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,6 +28,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.ZoneId
@@ -39,8 +46,13 @@ object NotiflowRepository {
     private const val PREFS_NAME = "notiflow_app_settings"
     private const val KEY_GLOBAL_PAUSED = "global_paused"
     private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
+    private const val KEY_SOUND_SCHEDULES_PAUSED = "sound_schedules_paused"
+    private const val KEY_DEFAULT_OUTSIDE_SOUND_MODE = "default_outside_sound_mode"
+    private const val KEY_SOUND_WINDOW_CURRENTLY_APPLIED = "sound_window_currently_applied"
+    private const val KEY_SOUND_LAST_APPLIED_MODE = "sound_last_applied_mode"
 
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val soundReconcileMutex = Mutex()
 
     @Volatile
     private var initialized = false
@@ -74,6 +86,16 @@ object NotiflowRepository {
     private val _listenerConnectedFlow = MutableStateFlow(false)
     val listenerConnectedFlow: StateFlow<Boolean> = _listenerConnectedFlow.asStateFlow()
 
+    private val _soundRulesFlow = MutableStateFlow<List<SoundScheduleRule>>(emptyList())
+    val soundRulesFlow: StateFlow<List<SoundScheduleRule>> = _soundRulesFlow.asStateFlow()
+
+    private val _soundSchedulesPausedFlow = MutableStateFlow(false)
+    val soundSchedulesPausedFlow: StateFlow<Boolean> = _soundSchedulesPausedFlow.asStateFlow()
+
+    private val _defaultOutsideSoundModeFlow = MutableStateFlow(SoundMode.SOUND)
+    val defaultOutsideSoundModeFlow: StateFlow<SoundMode> =
+        _defaultOutsideSoundModeFlow.asStateFlow()
+
     @Synchronized
     fun ensureInitialized(context: Context) {
         if (initialized) return
@@ -85,6 +107,15 @@ object NotiflowRepository {
         prefs = sharedPrefs
         _globalPausedFlow.value = sharedPrefs.getBoolean(KEY_GLOBAL_PAUSED, false)
         _onboardingDismissedFlow.value = sharedPrefs.getBoolean(KEY_ONBOARDING_DISMISSED, false)
+        _soundSchedulesPausedFlow.value =
+            sharedPrefs.getBoolean(KEY_SOUND_SCHEDULES_PAUSED, false)
+        val savedDefaultModeName =
+            sharedPrefs.getString(KEY_DEFAULT_OUTSIDE_SOUND_MODE, SoundMode.SOUND.name)
+                ?: SoundMode.SOUND.name
+        val parsedDefaultMode = runCatching { SoundMode.valueOf(savedDefaultModeName) }
+            .getOrDefault(SoundMode.SOUND)
+            .let { if (it in SoundMode.DEFAULT_OUTSIDE_MODES) it else SoundMode.SOUND }
+        _defaultOutsideSoundModeFlow.value = parsedDefaultMode
         initialized = true
 
         // Warm up active rules immediately on IO dispatcher and subscribe to live Room flows.
@@ -117,6 +148,16 @@ object NotiflowRepository {
 
         repoScope.launch {
             refreshInstalledApps(appCtx)
+        }
+
+        // Warm up Sound Mode Profiles and subscribe to live Room changes
+        repoScope.launch {
+            runCatching {
+                reconcileSoundSchedulesSuspend(appCtx)
+            }
+            db.soundScheduleRuleDao().observeAllSoundRules().collect { entities ->
+                _soundRulesFlow.value = entities.map { it.toDomain() }
+            }
         }
     }
 
@@ -302,5 +343,139 @@ object NotiflowRepository {
 
     suspend fun clearSuppressionHistory() = withContext(Dispatchers.IO) {
         database?.suppressionLogDao()?.clearAllLogs()
+    }
+
+    // -------------------------------------------------------------------------
+    // Scheduled Sound Mode Profiles (Silent / Vibrate / Sound)
+    // -------------------------------------------------------------------------
+
+    fun reconcileSoundSchedulesAsync(context: Context) {
+        val appCtx = context.applicationContext
+        repoScope.launch {
+            runCatching { reconcileSoundSchedulesSuspend(appCtx) }
+        }
+    }
+
+    suspend fun reconcileSoundSchedulesSuspend(context: Context) = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        ensureInitialized(appCtx)
+        soundReconcileMutex.withLock {
+            val dao = database?.soundScheduleRuleDao() ?: return@withLock
+            val now = ZonedDateTime.now()
+            val nowMillis = now.toInstant().toEpochMilli()
+
+            runCatching { dao.disableExpiredFixedWindows(nowMillis) }
+            val freshRules = runCatching {
+                dao.getAllSoundRulesOnce().map { it.toDomain() }
+            }.getOrDefault(_soundRulesFlow.value)
+            _soundRulesFlow.value = freshRules
+
+            val paused = _soundSchedulesPausedFlow.value
+            val defaultOutsideMode = _defaultOutsideSoundModeFlow.value
+            val winningMatch = SoundRuleEvaluationEngine.findWinningActiveMatch(
+                rules = freshRules,
+                soundPaused = paused,
+                now = now
+            )
+
+            if (winningMatch != null) {
+                val targetMode = winningMatch.rule.targetMode
+                val wasSilentApplied =
+                    prefs?.getString(KEY_SOUND_LAST_APPLIED_MODE, "") == SoundMode.SILENT.name
+                val applied = SoundModeController.applySoundMode(
+                    context = appCtx,
+                    targetMode = targetMode,
+                    clearDndIfExitingSilent = wasSilentApplied && targetMode != SoundMode.SILENT
+                )
+                if (applied) {
+                    prefs?.edit()
+                        ?.putBoolean(KEY_SOUND_WINDOW_CURRENTLY_APPLIED, true)
+                        ?.putString(KEY_SOUND_LAST_APPLIED_MODE, targetMode.name)
+                        ?.apply()
+                }
+            } else {
+                val wasWindowApplied =
+                    prefs?.getBoolean(KEY_SOUND_WINDOW_CURRENTLY_APPLIED, false) == true
+                if (wasWindowApplied) {
+                    val wasSilentApplied =
+                        prefs?.getString(KEY_SOUND_LAST_APPLIED_MODE, "") == SoundMode.SILENT.name
+                    val reverted = SoundModeController.applySoundMode(
+                        context = appCtx,
+                        targetMode = defaultOutsideMode,
+                        clearDndIfExitingSilent = wasSilentApplied
+                    )
+                    if (reverted) {
+                        prefs?.edit()
+                            ?.putBoolean(KEY_SOUND_WINDOW_CURRENTLY_APPLIED, false)
+                            ?.putString(KEY_SOUND_LAST_APPLIED_MODE, "")
+                            ?.apply()
+                    }
+                }
+            }
+
+            val nextTransitionMillis = SoundRuleEvaluationEngine.computeNextTransitionEpochMillis(
+                rules = freshRules,
+                soundPaused = paused,
+                now = ZonedDateTime.now()
+            )
+            SoundModeController.scheduleNextBoundaryAlarm(appCtx, nextTransitionMillis)
+        }
+    }
+
+    suspend fun saveSoundRule(context: Context, rule: SoundScheduleRule): Long =
+        withContext(Dispatchers.IO) {
+            val appCtx = context.applicationContext
+            ensureInitialized(appCtx)
+            val dao = database?.soundScheduleRuleDao() ?: return@withContext 0L
+            val savedId = dao.upsertSoundRule(SoundScheduleRuleEntity.fromDomain(rule))
+            reconcileSoundSchedulesSuspend(appCtx)
+            savedId
+        }
+
+    suspend fun setSoundRuleEnabled(context: Context, ruleId: Long, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            val appCtx = context.applicationContext
+            ensureInitialized(appCtx)
+            val dao = database?.soundScheduleRuleDao() ?: return@withContext
+            dao.setSoundRuleEnabled(ruleId, enabled)
+            reconcileSoundSchedulesSuspend(appCtx)
+        }
+
+    suspend fun deleteSoundRule(context: Context, ruleId: Long) =
+        withContext(Dispatchers.IO) {
+            val appCtx = context.applicationContext
+            ensureInitialized(appCtx)
+            val dao = database?.soundScheduleRuleDao() ?: return@withContext
+            dao.deleteSoundRuleById(ruleId)
+            reconcileSoundSchedulesSuspend(appCtx)
+        }
+
+    fun setSoundSchedulesPaused(context: Context, paused: Boolean) {
+        _soundSchedulesPausedFlow.value = paused
+        prefs?.edit()?.putBoolean(KEY_SOUND_SCHEDULES_PAUSED, paused)?.apply()
+        reconcileSoundSchedulesAsync(context)
+    }
+
+    fun setDefaultOutsideSoundMode(context: Context, mode: SoundMode) {
+        val normalized = if (mode in SoundMode.DEFAULT_OUTSIDE_MODES) mode else SoundMode.SOUND
+        _defaultOutsideSoundModeFlow.value = normalized
+        prefs?.edit()?.putString(KEY_DEFAULT_OUTSIDE_SOUND_MODE, normalized.name)?.apply()
+
+        val appCtx = context.applicationContext
+        repoScope.launch {
+            // If no sound schedule is currently active, apply the newly chosen default mode cleanly
+            val active = SoundRuleEvaluationEngine.findWinningActiveMatch(
+                rules = _soundRulesFlow.value,
+                soundPaused = _soundSchedulesPausedFlow.value,
+                now = ZonedDateTime.now()
+            )
+            if (active == null) {
+                SoundModeController.applySoundMode(
+                    context = appCtx,
+                    targetMode = normalized,
+                    clearDndIfExitingSilent = true
+                )
+            }
+        }
     }
 }
