@@ -1,8 +1,10 @@
 package com.notiflow.app.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.notiflow.app.engine.VipBypassMatcher
 import com.notiflow.app.model.RuleType
 import com.notiflow.app.model.ScheduleRule
 import com.notiflow.app.model.SuppressionBehavior
@@ -23,7 +25,9 @@ data class ScheduleRuleEntity(
     val behaviorName: String,
     val isEnabled: Boolean,
     val createdAtMillis: Long,
-    val suppressedCount: Int = 0
+    val suppressedCount: Int = 0,
+    @ColumnInfo(name = "bypassKeywordsRaw", defaultValue = "")
+    val bypassKeywordsRaw: String = ""
 ) {
     fun toDomain(): ScheduleRule {
         val packages = targetPackagesPipe
@@ -51,7 +55,8 @@ data class ScheduleRuleEntity(
             behavior = parsedBehavior,
             isEnabled = isEnabled,
             createdAtMillis = createdAtMillis,
-            suppressedCount = suppressedCount
+            suppressedCount = suppressedCount,
+            bypassKeywords = VipBypassMatcher.deserializeFromStorage(bypassKeywordsRaw)
         )
     }
 
@@ -73,7 +78,8 @@ data class ScheduleRuleEntity(
             behaviorName = rule.behavior.name,
             isEnabled = rule.isEnabled,
             createdAtMillis = rule.createdAtMillis,
-            suppressedCount = rule.suppressedCount
+            suppressedCount = rule.suppressedCount,
+            bypassKeywordsRaw = VipBypassMatcher.serializeForStorage(rule.bypassKeywords)
         )
     }
 }

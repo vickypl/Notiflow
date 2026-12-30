@@ -110,6 +110,55 @@ object RuleEvaluationEngine {
     }
 
     /**
+     * Fast pre-check: returns true only when at least one currently active rule targeting
+     * [packageName] has configured VIP bypass keywords. Allows NotificationListenerService to
+     * avoid reading Notification.extras completely when no VIP exceptions are configured.
+     */
+    fun hasActiveRuleWithBypassKeywords(
+        packageName: String,
+        rules: List<ScheduleRule>,
+        globalPaused: Boolean,
+        now: ZonedDateTime = ZonedDateTime.now()
+    ): Boolean {
+        if (globalPaused) return false
+        return rules.any { rule ->
+            rule.isEnabled &&
+                rule.bypassKeywords.isNotEmpty() &&
+                rule.targetPackages.contains(packageName) &&
+                evaluateRuleAt(rule, now) != null
+        }
+    }
+
+    /**
+     * Evaluates all active rules for a target package while honoring per-rule VIP keyword/sender
+     * exceptions purely in memory. If an active rule's bypass list matches [notificationTexts],
+     * that rule exempts the notification and allows it through untouched.
+     */
+    fun findWinningMatchForNotification(
+        packageName: String,
+        notificationTexts: List<CharSequence>,
+        rules: List<ScheduleRule>,
+        globalPaused: Boolean,
+        now: ZonedDateTime = ZonedDateTime.now()
+    ): ActiveRuleMatch? {
+        if (globalPaused) return null
+
+        return rules
+            .asSequence()
+            .filter { it.isEnabled && it.targetPackages.contains(packageName) }
+            .mapNotNull { evaluateRuleAt(it, now) }
+            .filter { match ->
+                !VipBypassMatcher.matchesAnyKeyword(match.rule.bypassKeywords, notificationTexts)
+            }
+            .sortedWith(
+                compareBy<ActiveRuleMatch> {
+                    if (it.rule.behavior == SuppressionBehavior.DISMISS) 0 else 1
+                }.thenByDescending { it.endsAtMillis }
+            )
+            .firstOrNull()
+    }
+
+    /**
      * Evaluates all rules for a target package and selects the winning active match, if any.
      * Conflict priority: DISMISS beats SNOOZE_UNTIL_END; ties pick the latest ending window.
      */
@@ -235,5 +284,16 @@ object RuleEvaluationEngine {
         }
 
         return "Resumes $timeStr ($relativePart)"
+    }
+
+    fun formatVipSummary(keywords: List<String>, maxPreview: Int = 3): String {
+        if (keywords.isEmpty()) return ""
+        val preview = keywords.take(maxPreview).joinToString(", ")
+        val remaining = keywords.size - maxPreview
+        return if (remaining > 0) {
+            "VIP bypass: $preview +$remaining more"
+        } else {
+            "VIP bypass: $preview"
+        }
     }
 }

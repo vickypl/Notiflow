@@ -21,6 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger
 object SelfTestNotifier {
 
     const val CHANNEL_TEST_ID = "notiflow_verify_protection_channel"
+    const val EXTRA_IS_VIP_BYPASS_TEST = "com.notiflow.app.EXTRA_IS_VIP_BYPASS_TEST"
+    val VIP_TEST_KEYWORDS: List<String> = listOf("OTP", "Mom", "Urgent")
     private val mainHandler = Handler(Looper.getMainLooper())
     private val counter = AtomicInteger(1)
 
@@ -70,6 +72,43 @@ object SelfTestNotifier {
 
             runCatching {
                 NotificationManagerCompat.from(appCtx).notify(8500 + seq, notification)
+            }
+        }
+
+        if (delayMs <= 0L) {
+            action.run()
+        } else {
+            mainHandler.postDelayed(action, delayMs)
+        }
+    }
+
+    /**
+     * Fires a test notification containing VIP keywords ("Mom", "Urgent", "OTP") so users can
+     * verify in 1 tap that VIP exceptions pass through to the notification shade untouched.
+     */
+    fun sendVipBypassVerificationNotification(context: Context, delayMs: Long = 0L) {
+        val appCtx = context.applicationContext
+        val action = Runnable {
+            if (!hasPostNotificationPermission(appCtx)) return@Runnable
+            ensureChannel(appCtx)
+            val seq = counter.getAndIncrement()
+            val extras = android.os.Bundle().apply {
+                putBoolean(EXTRA_IS_VIP_BYPASS_TEST, true)
+            }
+            val notification = NotificationCompat.Builder(appCtx, CHANNEL_TEST_ID)
+                .setSmallIcon(R.drawable.ic_stat_notiflow)
+                .setContentTitle("Mom • Urgent VIP Test #$seq")
+                .setContentText(
+                    "Your OTP verification code is 482910 — allowed through by VIP Smart Exceptions!"
+                )
+                .addExtras(extras)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .build()
+
+            runCatching {
+                NotificationManagerCompat.from(appCtx).notify(9500 + seq, notification)
             }
         }
 

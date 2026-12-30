@@ -598,11 +598,17 @@ private fun SchedulesDashboardTab(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val resumeLabel = RuleEvaluationEngine.formatResumeBadge(
+                                match.endsAtMillis,
+                                uiState.now
+                            )
+                            val vipCount = match.rule.bypassKeywords.size
                             Text(
-                                text = RuleEvaluationEngine.formatResumeBadge(
-                                    match.endsAtMillis,
-                                    uiState.now
-                                ),
+                                text = if (vipCount > 0) {
+                                    "$resumeLabel • $vipCount VIP exception(s)"
+                                } else {
+                                    resumeLabel
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.secondary
                             )
@@ -862,6 +868,27 @@ private fun ScheduleRuleCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (rule.bypassKeywords.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = NotiflowIcons.ShieldCheck,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = RuleEvaluationEngine.formatVipSummary(rule.bypassKeywords),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
 
             Row(
@@ -1068,6 +1095,12 @@ private fun AppsDirectoryTab(
     }
 }
 
+private enum class PendingSelfTestMode {
+    IMMEDIATE_SUPPRESS,
+    DELAYED_SUPPRESS,
+    VIP_BYPASS
+}
+
 @Composable
 private fun ActivityAndTestTab(
     uiState: NotiflowUiState,
@@ -1079,15 +1112,21 @@ private fun ActivityAndTestTab(
     var postPermissionGranted by remember {
         mutableStateOf(SelfTestNotifier.hasPostNotificationPermission(context))
     }
-    var pendingDelayedTest by remember { mutableStateOf(false) }
+    var pendingTestMode by remember { mutableStateOf(PendingSelfTestMode.IMMEDIATE_SUPPRESS) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         postPermissionGranted = granted
         if (granted) {
-            val delay = if (pendingDelayedTest) 3_000L else 0L
-            SelfTestNotifier.sendVerificationNotification(context, delay)
+            when (pendingTestMode) {
+                PendingSelfTestMode.IMMEDIATE_SUPPRESS ->
+                    SelfTestNotifier.sendVerificationNotification(context, 0L)
+                PendingSelfTestMode.DELAYED_SUPPRESS ->
+                    SelfTestNotifier.sendVerificationNotification(context, 3_000L)
+                PendingSelfTestMode.VIP_BYPASS ->
+                    SelfTestNotifier.sendVipBypassVerificationNotification(context, 0L)
+            }
         }
     }
 
@@ -1151,7 +1190,7 @@ private fun ActivityAndTestTab(
                         Button(
                             modifier = Modifier.weight(1f),
                             onClick = {
-                                pendingDelayedTest = false
+                                pendingTestMode = PendingSelfTestMode.IMMEDIATE_SUPPRESS
                                 if (
                                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                     !SelfTestNotifier.hasPostNotificationPermission(context)
@@ -1179,7 +1218,7 @@ private fun ActivityAndTestTab(
                         OutlinedButton(
                             modifier = Modifier.weight(1f),
                             onClick = {
-                                pendingDelayedTest = true
+                                pendingTestMode = PendingSelfTestMode.DELAYED_SUPPRESS
                                 if (
                                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                     !SelfTestNotifier.hasPostNotificationPermission(context)
@@ -1197,6 +1236,34 @@ private fun ActivityAndTestTab(
                         ) {
                             Text("3s Lock Test")
                         }
+                    }
+
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            pendingTestMode = PendingSelfTestMode.VIP_BYPASS
+                            if (
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !SelfTestNotifier.hasPostNotificationPermission(context)
+                            ) {
+                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                SelfTestNotifier.sendVipBypassVerificationNotification(context, 0L)
+                                Toast.makeText(
+                                    context,
+                                    "Sent VIP test alert — should appear in your notification shade!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = NotiflowIcons.ShieldCheck,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Test VIP Bypass (OTP / Mom)")
                     }
 
                     if (uiState.listenerAccessGranted && !uiState.listenerServiceBound) {

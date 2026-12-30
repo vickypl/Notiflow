@@ -74,7 +74,8 @@ data class ScheduleRule(
     val behavior: SuppressionBehavior = SuppressionBehavior.DISMISS,
     val isEnabled: Boolean = true,
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val suppressedCount: Int = 0
+    val suppressedCount: Int = 0,
+    val bypassKeywords: List<String> = emptyList()
 ) {
     val isOvernightRecurring: Boolean
         get() = ruleType == RuleType.RECURRING_TIME && startMinuteOfDay > endMinuteOfDay
