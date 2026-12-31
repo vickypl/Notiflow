@@ -7,6 +7,9 @@ import androidx.room.PrimaryKey
 import com.notiflow.app.engine.VipBypassMatcher
 import com.notiflow.app.model.RuleType
 import com.notiflow.app.model.ScheduleRule
+import com.notiflow.app.model.SoundMode
+import com.notiflow.app.model.SoundScheduleRule
+import com.notiflow.app.model.SoundScheduleType
 import com.notiflow.app.model.SuppressionBehavior
 import com.notiflow.app.model.SuppressionLogItem
 
@@ -107,4 +110,70 @@ data class SuppressionLogEntity(
         actionLabel = actionLabel,
         timestampMillis = timestampMillis
     )
+}
+
+@Entity(tableName = "sound_schedule_rules")
+data class SoundScheduleRuleEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val title: String,
+    val scheduleTypeName: String,
+    val targetModeName: String,
+    @ColumnInfo(name = "outsideModeName", defaultValue = "'SOUND'")
+    val outsideModeName: String = SoundMode.SOUND.name,
+    val startMinuteOfDay: Int,
+    val endMinuteOfDay: Int,
+    val daysOfWeekMask: Int,
+    val startEpochMillis: Long,
+    val endEpochMillis: Long,
+    val isEnabled: Boolean,
+    val createdAtMillis: Long
+) {
+    fun toDomain(): SoundScheduleRule {
+        val parsedType = runCatching { SoundScheduleType.valueOf(scheduleTypeName) }
+            .getOrDefault(SoundScheduleType.DAILY_RECURRING)
+        val parsedTargetMode = runCatching { SoundMode.valueOf(targetModeName) }
+            .getOrDefault(SoundMode.SILENT)
+        val rawOutsideMode = runCatching { SoundMode.valueOf(outsideModeName) }
+            .getOrDefault(SoundMode.defaultDistinctOutsideModeFor(parsedTargetMode))
+        val validOutsideMode =
+            SoundMode.ensureDistinctOutsideMode(parsedTargetMode, rawOutsideMode)
+
+        return SoundScheduleRule(
+            id = id,
+            title = title,
+            scheduleType = parsedType,
+            targetMode = parsedTargetMode,
+            outsideMode = validOutsideMode,
+            startMinuteOfDay = startMinuteOfDay.coerceIn(0, 1439),
+            endMinuteOfDay = endMinuteOfDay.coerceIn(0, 1439),
+            daysOfWeekMask = daysOfWeekMask,
+            startEpochMillis = startEpochMillis,
+            endEpochMillis = endEpochMillis,
+            isEnabled = isEnabled,
+            createdAtMillis = createdAtMillis
+        )
+    }
+
+    companion object {
+        fun fromDomain(rule: SoundScheduleRule): SoundScheduleRuleEntity {
+            val clean = rule.sanitized()
+            return SoundScheduleRuleEntity(
+                id = clean.id,
+                title = clean.title.trim().ifEmpty {
+                    "${clean.targetMode.title} → ${clean.outsideMode.title}"
+                },
+                scheduleTypeName = clean.scheduleType.name,
+                targetModeName = clean.targetMode.name,
+                outsideModeName = clean.outsideMode.name,
+                startMinuteOfDay = clean.startMinuteOfDay.coerceIn(0, 1439),
+                endMinuteOfDay = clean.endMinuteOfDay.coerceIn(0, 1439),
+                daysOfWeekMask = clean.daysOfWeekMask,
+                startEpochMillis = clean.startEpochMillis,
+                endEpochMillis = clean.endEpochMillis,
+                isEnabled = clean.isEnabled,
+                createdAtMillis = clean.createdAtMillis
+            )
+        }
+    }
 }

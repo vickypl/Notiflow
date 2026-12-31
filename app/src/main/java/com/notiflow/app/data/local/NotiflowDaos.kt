@@ -58,3 +58,28 @@ interface SuppressionLogDao {
     @Query("DELETE FROM suppression_logs")
     suspend fun clearAllLogs()
 }
+
+@Dao
+interface SoundScheduleRuleDao {
+
+    @Query("SELECT * FROM sound_schedule_rules ORDER BY isEnabled DESC, createdAtMillis DESC")
+    fun observeAllSoundRules(): Flow<List<SoundScheduleRuleEntity>>
+
+    @Query("SELECT * FROM sound_schedule_rules")
+    suspend fun getAllSoundRulesOnce(): List<SoundScheduleRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSoundRule(entity: SoundScheduleRuleEntity): Long
+
+    @Query("UPDATE sound_schedule_rules SET isEnabled = :enabled WHERE id = :ruleId")
+    suspend fun setSoundRuleEnabled(ruleId: Long, enabled: Boolean)
+
+    @Query(
+        "UPDATE sound_schedule_rules SET isEnabled = 0 " +
+            "WHERE scheduleTypeName = 'FIXED_TIME_WINDOW' AND endEpochMillis <= :nowMillis AND isEnabled = 1"
+    )
+    suspend fun disableExpiredFixedWindows(nowMillis: Long)
+
+    @Query("DELETE FROM sound_schedule_rules WHERE id = :ruleId")
+    suspend fun deleteSoundRuleById(ruleId: Long)
+}
