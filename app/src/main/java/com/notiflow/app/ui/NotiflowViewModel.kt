@@ -44,7 +44,6 @@ data class NotiflowUiState(
     val activeSoundMatch: ActiveSoundRuleMatch? = null,
     val nextSoundTransitionMillis: Long? = null,
     val soundSchedulesPaused: Boolean = false,
-    val defaultOutsideSoundMode: SoundMode = SoundMode.SOUND,
     val currentDeviceSoundMode: SoundMode = SoundMode.SOUND,
     val dndPolicyAccessGranted: Boolean = false,
     val exactAlarmAllowed: Boolean = true,
@@ -121,10 +120,9 @@ class NotiflowViewModel(application: Application) : AndroidViewModel(application
     private val soundDataFlow = combine(
         NotiflowRepository.soundRulesFlow,
         NotiflowRepository.soundSchedulesPausedFlow,
-        NotiflowRepository.defaultOutsideSoundModeFlow,
         soundSystemStatusFlow
-    ) { rules, paused, defaultMode, sys ->
-        SoundDataSnapshot(rules, paused, defaultMode, sys)
+    ) { rules, paused, sys ->
+        SoundDataSnapshot(rules, paused, sys)
     }
 
     val uiState: StateFlow<NotiflowUiState> = combine(
@@ -162,7 +160,6 @@ class NotiflowViewModel(application: Application) : AndroidViewModel(application
             activeSoundMatch = activeSound,
             nextSoundTransitionMillis = nextSoundBoundary,
             soundSchedulesPaused = sound.paused,
-            defaultOutsideSoundMode = sound.defaultOutsideMode,
             currentDeviceSoundMode = sound.system.currentDeviceMode,
             dndPolicyAccessGranted = sound.system.dndPolicyGranted,
             exactAlarmAllowed = sound.system.exactAlarmAllowed,
@@ -288,14 +285,6 @@ class NotiflowViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun setDefaultOutsideSoundMode(mode: SoundMode) {
-        NotiflowRepository.setDefaultOutsideSoundMode(appContext, mode)
-        viewModelScope.launch {
-            delay(150L)
-            soundSystemStatusFlow.value = readSoundSystemSnapshot()
-        }
-    }
-
     private data class CoreDataSnapshot(
         val rules: List<ScheduleRule>,
         val installedApps: List<InstalledApp>,
@@ -320,7 +309,6 @@ class NotiflowViewModel(application: Application) : AndroidViewModel(application
     private data class SoundDataSnapshot(
         val rules: List<SoundScheduleRule>,
         val paused: Boolean,
-        val defaultOutsideMode: SoundMode,
         val system: SoundSystemSnapshot
     )
 }

@@ -181,13 +181,14 @@ fun NotiflowMainScreen(viewModel: NotiflowViewModel) {
         SoundScheduleEditorScreen(
             initialRule = currentSoundEditor.existingRule,
             initialScheduleType = currentSoundEditor.initialType,
-            defaultOutsideMode = uiState.defaultOutsideSoundMode,
             onCancel = { soundEditorRequest = null },
             onSave = { soundRule ->
                 viewModel.saveSoundRule(soundRule) {
                     soundEditorRequest = null
                     scope.launch {
-                        snackbarHostState.showSnackbar("Saved \"${soundRule.title}\"")
+                        snackbarHostState.showSnackbar(
+                            "Saved \"${soundRule.title}\" (${soundRule.targetMode.title} → ${soundRule.outsideMode.title})"
+                        )
                     }
                 }
             },
@@ -330,14 +331,6 @@ fun NotiflowMainScreen(viewModel: NotiflowViewModel) {
                 uiState = uiState,
                 contentPadding = innerPadding,
                 onToggleSoundPaused = { paused -> viewModel.setSoundSchedulesPaused(paused) },
-                onSelectDefaultOutsideMode = { mode ->
-                    viewModel.setDefaultOutsideSoundMode(mode)
-                    scope.launch {
-                        snackbarHostState.showSnackbar(
-                            "Default outside mode set to ${mode.title}"
-                        )
-                    }
-                },
                 onToggleSoundRule = { ruleId, enabled ->
                     viewModel.setSoundRuleEnabled(ruleId, enabled)
                 },
@@ -1530,7 +1523,6 @@ private fun SoundProfilesDashboardTab(
     uiState: NotiflowUiState,
     contentPadding: PaddingValues,
     onToggleSoundPaused: (Boolean) -> Unit,
-    onSelectDefaultOutsideMode: (SoundMode) -> Unit,
     onToggleSoundRule: (Long, Boolean) -> Unit,
     onEditSoundRule: (SoundScheduleRule) -> Unit,
     onOpenNewSoundProfile: () -> Unit,
@@ -1566,7 +1558,7 @@ private fun SoundProfilesDashboardTab(
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
                         Text(
-                            text = "Android requires Do Not Disturb permission so Notiflow can switch your phone into Silent mode and restore Sound/Vibrate automatically.",
+                            text = "Android requires Do Not Disturb permission so Notiflow can switch your phone between Silent, Vibrate, and Sound automatically.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
@@ -1649,18 +1641,19 @@ private fun SoundProfilesDashboardTab(
                                 uiState.soundSchedulesPaused ->
                                     "Automatic ringer mode switching is paused"
                                 activeSound != null -> {
+                                    val cleanRule = activeSound.rule.sanitized()
                                     val resumeBadge = RuleEvaluationEngine.formatResumeBadge(
                                         activeSound.endsAtMillis,
                                         uiState.now
                                     ).removePrefix("Resumes ")
-                                    "${activeSound.rule.title} • Reverts to ${uiState.defaultOutsideSoundMode.title} $resumeBadge"
+                                    "${cleanRule.title} • Switches to ${cleanRule.outsideMode.title} $resumeBadge"
                                 }
                                 nextSwitchMillis != null ->
                                     SoundRuleEvaluationEngine.formatNextTransitionLabel(
                                         nextSwitchMillis,
                                         uiState.now
                                     )
-                                else -> "Automatically switches Silent, Vibrate & Sound on schedule"
+                                else -> "Configure any In-Window → Outside-Window mode combination"
                             }
                             Text(
                                 text = statusSubtitle,
@@ -1682,102 +1675,28 @@ private fun SoundProfilesDashboardTab(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        val activeClean = activeSound?.rule?.sanitized()
                         MetricTile(
                             value = uiState.currentDeviceSoundMode.title,
                             label = "Phone Now",
                             modifier = Modifier.weight(1f)
                         )
                         MetricTile(
-                            value = activeSound?.rule?.targetMode?.title
-                                ?: uiState.defaultOutsideSoundMode.title,
-                            label = if (activeSound != null) "Active Window" else "Default Mode",
+                            value = activeClean?.targetMode?.title ?: "—",
+                            label = "In Window",
                             modifier = Modifier.weight(1f)
                         )
                         MetricTile(
-                            value = enabledCount.toString(),
-                            label = "Enabled",
-                            modifier = Modifier.weight(0.85f)
+                            value = activeClean?.outsideMode?.title ?: enabledCount.toString(),
+                            label = if (activeClean != null) "Outside" else "Enabled",
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
         }
 
-        // 4. Default Mode Outside Schedules Selector Card
-        item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Default Mode Outside Schedules",
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    Text(
-                        text = "When an active sound window finishes, Notiflow automatically reverts your phone to this mode.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        SoundMode.DEFAULT_OUTSIDE_MODES.forEach { modeOption ->
-                            val selected = uiState.defaultOutsideSoundMode == modeOption
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                contentColor = if (selected) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { onSelectDefaultOutsideMode(modeOption) }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(
-                                        horizontal = 14.dp,
-                                        vertical = 12.dp
-                                    ),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        imageVector = iconForSoundMode(modeOption),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = modeOption.title,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (selected) {
-                                            FontWeight.Bold
-                                        } else {
-                                            FontWeight.Medium
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 5. Saved Sound Schedules Header & List
+        // 4. Saved Sound Schedules Header & List
         item {
             Text(
                 text = "Your Sound Profiles (${uiState.soundRules.size})",
@@ -1819,7 +1738,7 @@ private fun SoundProfilesDashboardTab(
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "Automatically put your phone on Silent at bedtime (10 PM–7 AM), Vibrate during office hours, or schedule a one-time exam/meeting window.",
+                            text = "Pick any In-Window and Outside-Window pair—like Silent → Sound for sleep, Sound → Vibrate for on-call hours, or Vibrate → Silent.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1845,7 +1764,6 @@ private fun SoundProfilesDashboardTab(
                 SoundScheduleRuleCard(
                     rule = rule,
                     activeMatch = ruleActiveMatch,
-                    defaultOutsideMode = uiState.defaultOutsideSoundMode,
                     nowMillis = nowMillis,
                     onToggleEnabled = { enabled -> onToggleSoundRule(rule.id, enabled) },
                     onClickEdit = { onEditSoundRule(rule) }
@@ -1859,16 +1777,16 @@ private fun SoundProfilesDashboardTab(
 private fun SoundScheduleRuleCard(
     rule: SoundScheduleRule,
     activeMatch: ActiveSoundRuleMatch?,
-    defaultOutsideMode: SoundMode,
     nowMillis: Long,
     onToggleEnabled: (Boolean) -> Unit,
     onClickEdit: () -> Unit
 ) {
-    val isExpiredFixed = rule.isExpiredFixedWindow(nowMillis)
-    val isUpcomingFixed = rule.isUpcomingFixedWindow(nowMillis)
+    val cleanRule = remember(rule) { rule.sanitized() }
+    val isExpiredFixed = cleanRule.isExpiredFixedWindow(nowMillis)
+    val isUpcomingFixed = cleanRule.isUpcomingFixedWindow(nowMillis)
     val (statusLabel, pillBg, pillFg) = when {
         activeMatch != null -> Triple(
-            "${rule.targetMode.title.uppercase(Locale.US)} NOW",
+            "IN WINDOW • ${cleanRule.targetMode.title.uppercase(Locale.US)}",
             MaterialTheme.colorScheme.secondaryContainer,
             MaterialTheme.colorScheme.onSecondaryContainer
         )
@@ -1877,7 +1795,7 @@ private fun SoundScheduleRuleCard(
             MaterialTheme.colorScheme.surfaceVariant,
             MaterialTheme.colorScheme.onSurfaceVariant
         )
-        !rule.isEnabled -> Triple(
+        !cleanRule.isEnabled -> Triple(
             "PAUSED",
             MaterialTheme.colorScheme.surfaceVariant,
             MaterialTheme.colorScheme.onSurfaceVariant
@@ -1888,7 +1806,7 @@ private fun SoundScheduleRuleCard(
             MaterialTheme.colorScheme.onPrimaryContainer
         )
         else -> Triple(
-            "SCHEDULED",
+            "OUTSIDE • ${cleanRule.outsideMode.title.uppercase(Locale.US)}",
             MaterialTheme.colorScheme.primaryContainer,
             MaterialTheme.colorScheme.onPrimaryContainer
         )
@@ -1925,8 +1843,8 @@ private fun SoundScheduleRuleCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = iconForSoundMode(rule.targetMode),
-                            contentDescription = rule.targetMode.title,
+                            imageVector = iconForSoundMode(cleanRule.targetMode),
+                            contentDescription = cleanRule.targetMode.title,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
@@ -1938,7 +1856,7 @@ private fun SoundScheduleRuleCard(
                     )
                 }
                 Switch(
-                    checked = rule.isEnabled && !isExpiredFixed,
+                    checked = cleanRule.isEnabled && !isExpiredFixed,
                     onCheckedChange = { checked ->
                         if (isExpiredFixed && checked) {
                             onClickEdit()
@@ -1951,31 +1869,55 @@ private fun SoundScheduleRuleCard(
 
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
-                    text = rule.title,
+                    text = cleanRule.title,
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = SoundRuleEvaluationEngine.formatScheduleSummary(rule),
+                    text = SoundRuleEvaluationEngine.formatScheduleSummary(cleanRule),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
+            // Clear visual In-Window -> Outside-Window Mode Transition Chips
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Switches to ${rule.targetMode.title} • Reverts to ${defaultOutsideMode.title}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    SoundTransitionBadge(
+                        prefix = "In:",
+                        mode = cleanRule.targetMode,
+                        highlighted = activeMatch != null,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Icon(
+                        imageVector = NotiflowIcons.ArrowRight,
+                        contentDescription = "reverts outside window to",
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    SoundTransitionBadge(
+                        prefix = "Out:",
+                        mode = cleanRule.outsideMode,
+                        highlighted = activeMatch == null && cleanRule.isEnabled && !isExpiredFixed,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(start = 6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Edit,
@@ -1990,6 +1932,43 @@ private fun SoundScheduleRuleCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SoundTransitionBadge(
+    prefix: String,
+    mode: SoundMode,
+    highlighted: Boolean,
+    containerColor: Color,
+    contentColor: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (highlighted) {
+            containerColor
+        } else {
+            containerColor.copy(alpha = 0.55f)
+        },
+        contentColor = contentColor
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = iconForSoundMode(mode),
+                contentDescription = null,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = "$prefix ${mode.title}",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (highlighted) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1
+            )
         }
     }
 }

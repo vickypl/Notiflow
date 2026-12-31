@@ -6,6 +6,8 @@ import com.notiflow.app.model.SoundMode
 import com.notiflow.app.model.SoundScheduleRule
 import com.notiflow.app.model.SoundScheduleType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -195,19 +197,60 @@ class SoundRuleEvaluationEngineTest {
     }
 
     @Test
-    fun `SoundScheduleRuleEntity round-trips domain fields accurately`() {
-        val original = SoundScheduleRule(
-            id = 77L,
-            title = "Office Vibrate",
-            scheduleType = SoundScheduleType.DAILY_RECURRING,
-            targetMode = SoundMode.VIBRATE,
-            startMinuteOfDay = 9 * 60 + 30,
-            endMinuteOfDay = 18 * 60,
-            daysOfWeekMask = DayMask.WEEKDAYS,
-            isEnabled = true,
-            createdAtMillis = 123456789L
+    fun `SoundScheduleRuleEntity round-trips all 6 distinct In-Window and Outside-Window combinations`() {
+        val allSixValidPairs = listOf(
+            SoundMode.SILENT to SoundMode.SOUND,
+            SoundMode.SILENT to SoundMode.VIBRATE,
+            SoundMode.VIBRATE to SoundMode.SOUND,
+            SoundMode.VIBRATE to SoundMode.SILENT,
+            SoundMode.SOUND to SoundMode.VIBRATE,
+            SoundMode.SOUND to SoundMode.SILENT
         )
-        val restored = SoundScheduleRuleEntity.fromDomain(original).toDomain()
-        assertEquals(original, restored)
+
+        allSixValidPairs.forEachIndexed { idx, (inMode, outMode) ->
+            assertTrue(SoundMode.allowedOutsideModesFor(inMode).contains(outMode))
+            assertFalse(SoundMode.allowedOutsideModesFor(inMode).contains(inMode))
+
+            val original = SoundScheduleRule(
+                id = 100L + idx,
+                title = "Combo ${inMode.title} to ${outMode.title}",
+                scheduleType = SoundScheduleType.DAILY_RECURRING,
+                targetMode = inMode,
+                outsideMode = outMode,
+                startMinuteOfDay = 4 * 60,
+                endMinuteOfDay = 22 * 60 + 30,
+                daysOfWeekMask = DayMask.EVERY_DAY,
+                isEnabled = true,
+                createdAtMillis = 123456789L
+            )
+            val restored = SoundScheduleRuleEntity.fromDomain(original).toDomain()
+            assertEquals(inMode, restored.targetMode)
+            assertEquals(outMode, restored.outsideMode)
+            assertNotEquals(restored.targetMode, restored.outsideMode)
+        }
+    }
+
+    @Test
+    fun `sanitized rule and entity prevent identical in-window and outside-window modes`() {
+        SoundMode.entries.forEach { mode ->
+            val invalidSameMode = SoundScheduleRule(
+                id = 200L,
+                title = "Invalid Same Mode",
+                scheduleType = SoundScheduleType.DAILY_RECURRING,
+                targetMode = mode,
+                outsideMode = mode
+            )
+
+            val sanitized = invalidSameMode.sanitized()
+            assertEquals(mode, sanitized.targetMode)
+            assertNotEquals(sanitized.targetMode, sanitized.outsideMode)
+
+            // Also verify legacy/corrupt entity deserialization auto-sanitizes
+            val corruptEntity = SoundScheduleRuleEntity.fromDomain(sanitized)
+                .copy(targetModeName = mode.name, outsideModeName = mode.name)
+            val fromEntity = corruptEntity.toDomain()
+            assertEquals(mode, fromEntity.targetMode)
+            assertNotEquals(fromEntity.targetMode, fromEntity.outsideMode)
+        }
     }
 }

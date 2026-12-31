@@ -77,9 +77,11 @@ object SoundModeController {
                     return false
                 }
 
-                // Clear DND interruption filter if Notiflow previously engaged Silent mode
-                // (prevents lingering DND state on Pixel, Xiaomi, and OnePlus ROMs).
-                if (clearDndIfExitingSilent && policyGranted && nm != null) {
+                // Clear DND interruption filter whenever transitioning out of Silent/DND into
+                // Sound or Vibrate (prevents lingering DND state on Pixel, Xiaomi, and OnePlus ROMs).
+                if ((clearDndIfExitingSilent || currentRinger == AudioManager.RINGER_MODE_SILENT) &&
+                    policyGranted && nm != null
+                ) {
                     val currentFilter = runCatching { nm.currentInterruptionFilter }
                         .getOrDefault(NotificationManager.INTERRUPTION_FILTER_ALL)
                     if (currentFilter != NotificationManager.INTERRUPTION_FILTER_ALL) {

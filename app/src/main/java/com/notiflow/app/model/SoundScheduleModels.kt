@@ -6,7 +6,7 @@ enum class SoundScheduleType {
 }
 
 /**
- * Target device ringer/sound mode.
+ * Device ringer/sound mode for both In-Window and Outside-Window states.
  * Lower [priorityRank] wins when multiple active sound schedules overlap (SILENT > VIBRATE > SOUND).
  */
 enum class SoundMode(
@@ -31,7 +31,37 @@ enum class SoundMode(
     );
 
     companion object {
-        val DEFAULT_OUTSIDE_MODES: List<SoundMode> = listOf(SOUND, VIBRATE)
+        /**
+         * Returns the two valid outside-window modes for a given [inWindowMode], ensuring the
+         * user can pick any combination (Silent↔Sound, Silent↔Vibrate, Sound↔Vibrate) while
+         * preventing identical in-window and outside-window modes.
+         */
+        fun allowedOutsideModesFor(inWindowMode: SoundMode): List<SoundMode> =
+            entries.filter { it != inWindowMode }
+
+        /**
+         * Picks a sensible default outside-window mode guaranteed to differ from [inWindowMode].
+         */
+        fun defaultDistinctOutsideModeFor(inWindowMode: SoundMode): SoundMode =
+            when (inWindowMode) {
+                SILENT -> SOUND
+                VIBRATE -> SOUND
+                SOUND -> VIBRATE
+            }
+
+        /**
+         * Ensures [candidateOutside] never equals [inWindowMode].
+         */
+        fun ensureDistinctOutsideMode(
+            inWindowMode: SoundMode,
+            candidateOutside: SoundMode
+        ): SoundMode {
+            return if (candidateOutside == inWindowMode) {
+                defaultDistinctOutsideModeFor(inWindowMode)
+            } else {
+                candidateOutside
+            }
+        }
     }
 }
 
@@ -40,6 +70,7 @@ data class SoundScheduleRule(
     val title: String,
     val scheduleType: SoundScheduleType,
     val targetMode: SoundMode = SoundMode.SILENT,
+    val outsideMode: SoundMode = SoundMode.defaultDistinctOutsideModeFor(targetMode),
     val startMinuteOfDay: Int = 22 * 60,
     val endMinuteOfDay: Int = 7 * 60,
     val daysOfWeekMask: Int = DayMask.EVERY_DAY,
@@ -57,6 +88,14 @@ data class SoundScheduleRule(
 
     fun isUpcomingFixedWindow(nowMillis: Long): Boolean =
         scheduleType == SoundScheduleType.FIXED_TIME_WINDOW && startEpochMillis > nowMillis
+
+    /**
+     * Guarantees [targetMode] and [outsideMode] are never identical.
+     */
+    fun sanitized(): SoundScheduleRule {
+        val validOutside = SoundMode.ensureDistinctOutsideMode(targetMode, outsideMode)
+        return if (validOutside == outsideMode) this else copy(outsideMode = validOutside)
+    }
 }
 
 data class ActiveSoundRuleMatch(

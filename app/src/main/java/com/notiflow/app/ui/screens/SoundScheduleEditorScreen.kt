@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,7 +42,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,9 +60,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notiflow.app.engine.RuleEvaluationEngine
 import com.notiflow.app.model.DayMask
@@ -85,46 +88,58 @@ import java.util.Locale
 fun SoundScheduleEditorScreen(
     initialRule: SoundScheduleRule?,
     initialScheduleType: SoundScheduleType = SoundScheduleType.DAILY_RECURRING,
-    defaultOutsideMode: SoundMode,
     onCancel: () -> Unit,
     onSave: (SoundScheduleRule) -> Unit,
     onDelete: ((Long) -> Unit)? = null
 ) {
     BackHandler(onBack = onCancel)
 
-    val isEditing = initialRule != null && initialRule.id > 0L
+    val sanitizedInitial = remember(initialRule) { initialRule?.sanitized() }
+    val isEditing = sanitizedInitial != null && sanitizedInitial.id > 0L
 
     var title by rememberSaveable {
-        mutableStateOf(initialRule?.title ?: "")
+        mutableStateOf(sanitizedInitial?.title ?: "")
     }
     var targetModeName by rememberSaveable {
-        mutableStateOf((initialRule?.targetMode ?: SoundMode.SILENT).name)
+        mutableStateOf((sanitizedInitial?.targetMode ?: SoundMode.SILENT).name)
     }
     val targetMode = runCatching { SoundMode.valueOf(targetModeName) }
         .getOrDefault(SoundMode.SILENT)
 
+    var outsideModeName by rememberSaveable {
+        mutableStateOf(
+            (sanitizedInitial?.outsideMode
+                ?: SoundMode.defaultDistinctOutsideModeFor(
+                    sanitizedInitial?.targetMode ?: SoundMode.SILENT
+                )).name
+        )
+    }
+    val rawOutsideMode = runCatching { SoundMode.valueOf(outsideModeName) }
+        .getOrDefault(SoundMode.defaultDistinctOutsideModeFor(targetMode))
+    val outsideMode = SoundMode.ensureDistinctOutsideMode(targetMode, rawOutsideMode)
+
     var scheduleTypeName by rememberSaveable {
-        mutableStateOf((initialRule?.scheduleType ?: initialScheduleType).name)
+        mutableStateOf((sanitizedInitial?.scheduleType ?: initialScheduleType).name)
     }
     val scheduleType = runCatching { SoundScheduleType.valueOf(scheduleTypeName) }
         .getOrDefault(SoundScheduleType.DAILY_RECURRING)
 
     var startMinute by rememberSaveable {
-        mutableIntStateOf(initialRule?.startMinuteOfDay ?: (22 * 60))
+        mutableIntStateOf(sanitizedInitial?.startMinuteOfDay ?: (22 * 60))
     }
     var endMinute by rememberSaveable {
-        mutableIntStateOf(initialRule?.endMinuteOfDay ?: (7 * 60))
+        mutableIntStateOf(sanitizedInitial?.endMinuteOfDay ?: (7 * 60))
     }
     var daysMask by rememberSaveable {
-        mutableIntStateOf(initialRule?.daysOfWeekMask ?: DayMask.EVERY_DAY)
+        mutableIntStateOf(sanitizedInitial?.daysOfWeekMask ?: DayMask.EVERY_DAY)
     }
 
     val defaultStartMillis = remember {
-        val base = initialRule?.startEpochMillis ?: 0L
+        val base = sanitizedInitial?.startEpochMillis ?: 0L
         if (base > 0L) base else System.currentTimeMillis()
     }
     val defaultEndMillis = remember {
-        val base = initialRule?.endEpochMillis ?: 0L
+        val base = sanitizedInitial?.endEpochMillis ?: 0L
         if (base > System.currentTimeMillis() + 60_000L && base > defaultStartMillis) {
             base
         } else {
@@ -140,11 +155,13 @@ fun SoundScheduleEditorScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val nowMillis = System.currentTimeMillis()
+    val isValidModes = targetMode != outsideMode
     val isValidSchedule = when (scheduleType) {
         SoundScheduleType.DAILY_RECURRING -> (daysMask and DayMask.EVERY_DAY) != 0
         SoundScheduleType.FIXED_TIME_WINDOW ->
             fixedEndMillis > fixedStartMillis && fixedEndMillis > nowMillis + 15_000L
     }
+    val canSave = isValidModes && isValidSchedule
 
     Scaffold(
         topBar = {
@@ -196,16 +213,21 @@ fun SoundScheduleEditorScreen(
                         Text("Cancel")
                     }
                     Button(
-                        enabled = isValidSchedule,
+                        enabled = canSave,
                         onClick = {
                             val resolvedTitle = title.trim().ifEmpty {
-                                buildDefaultSoundTitle(targetMode, scheduleType, daysMask)
+                                buildDefaultSoundTitle(
+                                    inMode = targetMode,
+                                    outMode = outsideMode,
+                                    type = scheduleType
+                                )
                             }
                             val savedRule = SoundScheduleRule(
-                                id = initialRule?.id ?: 0L,
+                                id = sanitizedInitial?.id ?: 0L,
                                 title = resolvedTitle,
                                 scheduleType = scheduleType,
                                 targetMode = targetMode,
+                                outsideMode = outsideMode,
                                 startMinuteOfDay = startMinute,
                                 endMinuteOfDay = endMinute,
                                 daysOfWeekMask = daysMask,
@@ -220,9 +242,9 @@ fun SoundScheduleEditorScreen(
                                     0L
                                 },
                                 isEnabled = true,
-                                createdAtMillis = initialRule?.createdAtMillis
+                                createdAtMillis = sanitizedInitial?.createdAtMillis
                                     ?: System.currentTimeMillis()
-                            )
+                            ).sanitized()
                             onSave(savedRule)
                         },
                         modifier = Modifier.weight(1.4f)
@@ -247,68 +269,143 @@ fun SoundScheduleEditorScreen(
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // SECTION 1: TARGET SOUND MODE
-            SoundSectionCard(title = "1. Sound Mode During Window") {
-                SoundMode.entries.forEach { option ->
-                    val selected = targetMode == option
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                        },
+            // SECTION 1: IN-WINDOW & OUTSIDE-WINDOW SOUND MODES (ALL 6 DISTINCT COMBINATIONS)
+            SoundSectionCard(title = "1. In-Window & Outside-Window Modes") {
+                // Live Transition Summary Bar with 1-tap Swap
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { targetModeName = option.name }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        TransitionSummaryColumn(
+                            heading = "IN WINDOW",
+                            mode = targetMode,
+                            badgeContainer = MaterialTheme.colorScheme.primaryContainer,
+                            badgeContent = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        OutlinedButton(
+                            onClick = {
+                                val prevIn = targetMode
+                                val prevOut = outsideMode
+                                targetModeName = prevOut.name
+                                outsideModeName = prevIn.name
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp)
                         ) {
                             Icon(
-                                imageVector = iconForSoundMode(option),
-                                contentDescription = null,
-                                tint = if (selected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(22.dp)
+                                imageVector = NotiflowIcons.SwapHorizontal,
+                                contentDescription = "Swap in-window and outside-window modes",
+                                modifier = Modifier.size(16.dp)
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = option.title,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = option.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            RadioButton(
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Swap",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+
+                        TransitionSummaryColumn(
+                            heading = "OUTSIDE",
+                            mode = outsideMode,
+                            badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
+                            badgeContent = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Picker A: IN-WINDOW MODE
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "During Schedule (In Window)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Phone switches to this mode when the schedule starts:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SoundMode.entries.forEach { option ->
+                            val selected = targetMode == option
+                            SoundModeTile(
+                                mode = option,
                                 selected = selected,
-                                onClick = { targetModeName = option.name }
+                                enabled = true,
+                                disabledReason = null,
+                                usePrimaryHighlight = true,
+                                onClick = {
+                                    if (option != targetMode) {
+                                        val prevTarget = targetMode
+                                        targetModeName = option.name
+                                        // If new in-window collides with current outside mode,
+                                        // flip outside mode cleanly so they never match!
+                                        if (outsideMode == option) {
+                                            outsideModeName = prevTarget.name
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
                 }
 
-                Text(
-                    text = "Outside active windows, Notiflow automatically reverts your phone to your Default Mode (${defaultOutsideMode.title}).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary
-                )
+                HorizontalDivider()
+
+                // Picker B: OUTSIDE-WINDOW MODE (current in-window mode disabled!)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Outside Schedule (When Window Ends)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Phone automatically reverts to this mode outside the window (cannot match in-window mode):",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SoundMode.entries.forEach { option ->
+                            val isSameAsInWindow = option == targetMode
+                            val selected = !isSameAsInWindow && outsideMode == option
+                            SoundModeTile(
+                                mode = option,
+                                selected = selected,
+                                enabled = !isSameAsInWindow,
+                                disabledReason = if (isSameAsInWindow) "In-window" else null,
+                                usePrimaryHighlight = false,
+                                onClick = {
+                                    if (!isSameAsInWindow) {
+                                        outsideModeName = option.name
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
             }
 
             // SECTION 2: SCHEDULE TYPE & TIMING
-            SoundSectionCard(title = "2. When to Switch") {
+            SoundSectionCard(title = "2. Schedule Window") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -384,19 +481,20 @@ fun SoundScheduleEditorScreen(
                         )
                     }
 
-                    if (startMinute > endMinute) {
-                        Text(
-                            text = "Overnight schedule: switches to ${targetMode.title} at ${RuleEvaluationEngine.formatMinuteOfDay(startMinute)} and reverts to ${defaultOutsideMode.title} at ${RuleEvaluationEngine.formatMinuteOfDay(endMinute)} the next morning.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    } else if (startMinute == endMinute) {
-                        Text(
-                            text = "24-hour full-day ${targetMode.title} mode on selected days.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
+                    val startFormatted = RuleEvaluationEngine.formatMinuteOfDay(startMinute)
+                    val endFormatted = RuleEvaluationEngine.formatMinuteOfDay(endMinute)
+                    Text(
+                        text = when {
+                            startMinute > endMinute ->
+                                "Overnight: ${targetMode.title} from $startFormatted until $endFormatted next morning, then ${outsideMode.title} outside."
+                            startMinute == endMinute ->
+                                "24-hour ${targetMode.title} on selected days, reverting to ${outsideMode.title} on unselected days."
+                            else ->
+                                "In window ($startFormatted – $endFormatted): ${targetMode.title} • Outside window: ${outsideMode.title}."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
 
                     HorizontalDivider()
 
@@ -470,7 +568,7 @@ fun SoundScheduleEditorScreen(
                     }
 
                     Text(
-                        text = "Window Start (Date & Time)",
+                        text = "Window Start (Switches to ${targetMode.title})",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -493,7 +591,7 @@ fun SoundScheduleEditorScreen(
                     }
 
                     Text(
-                        text = "Window End (Date & Time)",
+                        text = "Window End (Reverts to ${outsideMode.title})",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -539,7 +637,7 @@ fun SoundScheduleEditorScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Profile Name (Optional)") },
-                    placeholder = { Text("e.g., Sleep Silent, Office Vibrate, Exam Hours") }
+                    placeholder = { Text("e.g., Sleep Silent, On-Call Sound, Office Vibrate") }
                 )
             }
 
@@ -692,18 +790,18 @@ fun SoundScheduleEditorScreen(
         }
     }
 
-    if (showDeleteConfirm && initialRule != null && onDelete != null) {
+    if (showDeleteConfirm && sanitizedInitial != null && onDelete != null) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("Delete sound profile?") },
             text = {
-                Text("This will permanently remove \"${initialRule.title}\".")
+                Text("This will permanently remove \"${sanitizedInitial.title}\".")
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showDeleteConfirm = false
-                        onDelete(initialRule.id)
+                        onDelete(sanitizedInitial.id)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error
@@ -721,6 +819,134 @@ fun SoundScheduleEditorScreen(
     }
 }
 
+@Composable
+private fun TransitionSummaryColumn(
+    heading: String,
+    mode: SoundMode,
+    badgeContainer: androidx.compose.ui.graphics.Color,
+    badgeContent: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = heading,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Bold
+        )
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = badgeContainer,
+            contentColor = badgeContent
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = iconForSoundMode(mode),
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = mode.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SoundModeTile(
+    mode: SoundMode,
+    selected: Boolean,
+    enabled: Boolean,
+    disabledReason: String?,
+    usePrimaryHighlight: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = when {
+        !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+        selected && usePrimaryHighlight -> MaterialTheme.colorScheme.primaryContainer
+        selected -> MaterialTheme.colorScheme.secondaryContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val contentColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+        selected && usePrimaryHighlight -> MaterialTheme.colorScheme.onPrimaryContainer
+        selected -> MaterialTheme.colorScheme.onSecondaryContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val borderColor = when {
+        !enabled -> MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
+        selected && usePrimaryHighlight -> MaterialTheme.colorScheme.primary
+        selected -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .let { base ->
+                if (enabled) base.clickable(onClick = onClick) else base.alpha(0.55f)
+            }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 11.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = iconForSoundMode(mode),
+                contentDescription = mode.title,
+                modifier = Modifier.size(22.dp)
+            )
+            Text(
+                text = mode.title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                maxLines = 1
+            )
+            Text(
+                text = when {
+                    disabledReason != null -> disabledReason
+                    selected -> "Selected"
+                    else -> "Tap"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected) {
+                    contentColor
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                textAlign = TextAlign.Center,
+                maxLines = 1
+            )
+        }
+    }
+}
+
 fun iconForSoundMode(mode: SoundMode): ImageVector = when (mode) {
     SoundMode.SILENT -> NotiflowIcons.VolumeSilent
     SoundMode.VIBRATE -> NotiflowIcons.PhoneVibrate
@@ -728,16 +954,15 @@ fun iconForSoundMode(mode: SoundMode): ImageVector = when (mode) {
 }
 
 private fun buildDefaultSoundTitle(
-    mode: SoundMode,
-    type: SoundScheduleType,
-    daysMask: Int
+    inMode: SoundMode,
+    outMode: SoundMode,
+    type: SoundScheduleType
 ): String {
-    return when (type) {
-        SoundScheduleType.DAILY_RECURRING ->
-            "${mode.title} • ${DayMask.formatSummary(daysMask)}"
-        SoundScheduleType.FIXED_TIME_WINDOW ->
-            "${mode.title} • Fixed Window"
+    val suffix = when (type) {
+        SoundScheduleType.DAILY_RECURRING -> "Schedule"
+        SoundScheduleType.FIXED_TIME_WINDOW -> "Window"
     }
+    return "${inMode.title} → ${outMode.title} • $suffix"
 }
 
 private enum class SoundTimeEditTarget {
